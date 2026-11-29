@@ -3,6 +3,9 @@ from PIL import Image
 import numpy as np
 import colorsys
 from numba import njit, prange
+from contextlib import nullcontext
+
+from narration import NarratedScene, remaining_time
 
 #Image loader using the PIL and manim
 urban_img = Image.open("./image_reference/urban-negative.jpg").convert("RGBA")
@@ -372,29 +375,41 @@ def received_signal_tex(n_terms):
     ).next_to(obstacles, DOWN)
 
 
-def animate_reflected_paths(scene):
+def animate_reflected_paths(scene, narrate=None):
     """Draw the first N_HIGHLIGHT paths one by one (thick), then the rest (thin).
 
+    narrate: optional scene.narrate, so each stage is spoken as it plays.
     Returns the received-signal label that is left on screen.
     """
+    cue = narrate if narrate is not None else (lambda key: nullcontext())
+
     # First reflected path
     i = 0
-    scene.play(Create(tx_to_sctr[i]), run_time=0.3)
-    scene.play(FadeIn(Scatterer_points[i], scale=1.5), run_time=0.2)
-    scene.play(Create(sctr_to_rx[i]), run_time=0.3)
-    ray_label = received_signal_tex(1)
-    scene.play(Write(ray_label))
-
-    # Next highlighted paths
-    for _ in range(N_HIGHLIGHT - 1):
-        i += 1
+    with cue("first_path"):
         scene.play(Create(tx_to_sctr[i]), run_time=0.3)
         scene.play(FadeIn(Scatterer_points[i], scale=1.5), run_time=0.2)
         scene.play(Create(sctr_to_rx[i]), run_time=0.3)
-        scene.play(Transform(ray_label, received_signal_tex(i + 1)), run_time=0.5)
+        ray_label = received_signal_tex(1)
+        scene.play(Write(ray_label))
 
-    scene.wait(3)
+    # Next highlighted paths
+    with cue("more_paths"):
+        for _ in range(N_HIGHLIGHT - 1):
+            i += 1
+            scene.play(Create(tx_to_sctr[i]), run_time=0.3)
+            scene.play(FadeIn(Scatterer_points[i], scale=1.5), run_time=0.2)
+            scene.play(Create(sctr_to_rx[i]), run_time=0.3)
+            scene.play(Transform(ray_label, received_signal_tex(i + 1)), run_time=0.5)
+        scene.wait(1)
 
+    with cue("all_paths"):
+        _draw_remaining_paths(scene, ray_label)
+    scene.wait(1)
+    return ray_label
+
+
+def _draw_remaining_paths(scene, ray_label):
+    """Add the faint paths, then highlight all of them together."""
     rest = range(N_HIGHLIGHT, N_PATHS)
 
     # Soften the background so the thin paths read as "the rest of the crowd"
@@ -427,8 +442,6 @@ def animate_reflected_paths(scene):
     )
 
     scene.play(Transform(ray_label, received_signal_tex(N_PATHS)))
-    scene.wait(3)
-    return ray_label
 
 
 def build_formula_panel():
@@ -737,16 +750,18 @@ def world_point_for_screen(screen_point, phi, theta, zoom, gamma=0.0):
     return rot.T @ offset
 
 
-class Main_Video(ThreeDScene):
+class Main_Video(NarratedScene, ThreeDScene):
     def construct(self):
         """
         Create an Introduction to the video
         Title: Rayleigh Fading Channel
         Prepare for the next slide transition
         """
+        self.setup_narration()  # recordings are read from the audio folder
         #Title Page
-        self.play(Write(title),run_time=1)
-        self.wait(3)
+        with self.narrate("title"):
+            self.play(Write(title),run_time=1)
+            self.wait(1)
 
         #Prepare for next scene's by transition
         self.play(title.animate.to_edge(UP).scale(0.5), run_time=0.1)
@@ -757,28 +772,30 @@ class Main_Video(ThreeDScene):
         """
 
         #Sequence for playing the scene 1
-        self.play(
-            FadeIn(tx),
-            Write(tx_label),
-            FadeIn(rx),
-            Write(rx_label)
-        )
-        self.wait(1)
-        self.play(Create(los))
+        with self.narrate("tx_rx"):
+            self.play(
+                FadeIn(tx),
+                Write(tx_label),
+                FadeIn(rx),
+                Write(rx_label)
+            )
+            self.wait(1)
+            self.play(Create(los))
 
-        simulate_wave_packet(
-            self,
-            TX_POS,
-            RX_POS,
-            duration=2,
-            packet_width=0.2,
-            amplitude=0.15,
-            wavelength=0.2
-        )
-        self.play(Write(los_label))
+            simulate_wave_packet(
+                self,
+                TX_POS,
+                RX_POS,
+                duration=2,
+                packet_width=0.2,
+                amplitude=0.15,
+                wavelength=0.2
+            )
+        with self.narrate("los_gain"):
+            self.play(Write(los_label))
 
-        # Channel gain of the LOS path + definition of a_i on the side
-        show_los_gain(self)
+            # Channel gain of the LOS path + definition of a_i on the side
+            show_los_gain(self)
 
         #Preparation for the transition to the next scene
         self.play(
@@ -796,15 +813,17 @@ class Main_Video(ThreeDScene):
         You will expect a lot of obstacles in middle of it.
         """
 
-        self.play(FadeIn(obstacles),run_time=1)
-        self.play(Write(obstacle_label),run_time=0.5)
+        with self.narrate("city"):
+            self.play(FadeIn(obstacles),run_time=1)
+            self.play(Write(obstacle_label),run_time=0.5)
 
         # First 6 paths one by one, then the rest; finally all 20 highlighted
-        ray_label = animate_reflected_paths(self)
+        ray_label = animate_reflected_paths(self, narrate=self.narrate)
 
-        self.play(FadeOut(ray_label))
-        self.play(Write(distance_text))
-        self.wait(2)
+        with self.narrate("distance"):
+            self.play(FadeOut(ray_label))
+            self.play(Write(distance_text))
+            self.wait(1)
 
         self.play(
             FadeOut(distance_text),
@@ -957,125 +976,135 @@ class Main_Video(ThreeDScene):
         h_coords = [h_norm_coords(channel.h)]
         self.add(h_dots)
 
-        self.play(Write(mc_heading), Write(paths_text))
-        self.play(FadeIn(formula_panel, shift=UP * 0.2))
-        self.play(Create(log_group), FadeIn(mc_meter))
-        self.play(Create(iq_group))
-        self.play(
-            FadeIn(h_dot_current, scale=2),
-            GrowArrow(phasor_arrow),
-            Create(current_ring),
+        with self.narrate("mc_setup"):
+            self.play(Write(mc_heading), Write(paths_text))
+            self.play(FadeIn(formula_panel, shift=UP * 0.2))
+            self.play(Create(log_group), FadeIn(mc_meter))
+            self.play(Create(iq_group))
+            self.play(
+                FadeIn(h_dot_current, scale=2),
+                GrowArrow(phasor_arrow),
+                Create(current_ring),
         )
 
         # --------------------------------------------------
         # MONTE CARLO LOOP: realizations 2 to 140, one by one.
         # Environment rays/scatterers and the new phasor dot share one colour.
         # --------------------------------------------------
-        STEP_TIME = 0.3  # seconds per realization, halves every 10 steps
+        # Base schedule: 0.3 s per realization, halving every 10 steps
         MIN_STEP = 1.0 / config.frame_rate  # never shorter than one frame
-
+        step_times = []
+        step = 0.3
         for n in range(2, MC_PHASE1_END + 1):
-            new_channel = RayleighChannel(
-                TX_POS, RX_POS, N_PATHS, FC, seed=RANDOM_SEED + n
-            )
-            new_channel.simulate()
-            c = vibrant_color(n)
-
-            frame_animations = [mc_log.animate.set_value(np.log10(n))]
-
-            for k, s in enumerate(new_channel.scatterers):
-                t_pos = project_point_to_env(s)
-                frame_animations.append(Scatterer_points[k].animate.move_to(t_pos).set_fill(c, opacity=1.0))
-                frame_animations.append(tx_to_sctr[k].animate.put_start_and_end_on(tx_pos_new, t_pos).set_stroke(color=c))
-                frame_animations.append(sctr_to_rx[k].animate.put_start_and_end_on(t_pos, rx_pos_new).set_stroke(color=c))
-
-            pt = h_to_point(new_channel.h)
-            h_dot_new = Dot(pt, radius=0.045, color=c).set_z_index(10)
-            h_dots.add(h_dot_new)
-            h_coords.append(h_norm_coords(new_channel.h))
-            frame_animations += [
-                FadeIn(h_dot_new, scale=2),
-                Transform(phasor_arrow, make_phasor(pt, c)),
-                current_ring.animate.move_to(pt).set_stroke(color=c),
-            ]
-
-            self.play(*frame_animations, run_time=STEP_TIME)
-
+            step_times.append(step)
             if n % 10 == 0:
-                STEP_TIME = max(STEP_TIME * 0.5, MIN_STEP)
+                step = max(step * 0.5, MIN_STEP)
 
-        self.wait(1)
+        with self.narrate("mc_loop") as tracker:
+            # Stretch (never shrink) the schedule so the loop fills the narration
+            stretch = max(1.0, 0.9 * remaining_time(tracker) / sum(step_times))
+            for n in range(2, MC_PHASE1_END + 1):
+                new_channel = RayleighChannel(
+                    TX_POS, RX_POS, N_PATHS, FC, seed=RANDOM_SEED + n
+                )
+                new_channel.simulate()
+                c = vibrant_color(n)
+
+                frame_animations = [mc_log.animate.set_value(np.log10(n))]
+
+                for k, s in enumerate(new_channel.scatterers):
+                    t_pos = project_point_to_env(s)
+                    frame_animations.append(Scatterer_points[k].animate.move_to(t_pos).set_fill(c, opacity=1.0))
+                    frame_animations.append(tx_to_sctr[k].animate.put_start_and_end_on(tx_pos_new, t_pos).set_stroke(color=c))
+                    frame_animations.append(sctr_to_rx[k].animate.put_start_and_end_on(t_pos, rx_pos_new).set_stroke(color=c))
+
+                pt = h_to_point(new_channel.h)
+                h_dot_new = Dot(pt, radius=0.045, color=c).set_z_index(10)
+                h_dots.add(h_dot_new)
+                h_coords.append(h_norm_coords(new_channel.h))
+                frame_animations += [
+                    FadeIn(h_dot_new, scale=2),
+                    Transform(phasor_arrow, make_phasor(pt, c)),
+                    current_ring.animate.move_to(pt).set_stroke(color=c),
+                ]
+
+                self.play(*frame_animations, run_time=step_times[n - 2] * stretch)
+
+            self.wait(1)
 
         # --------------------------------------------------
         # ENVIRONMENT FADES; PHASOR PLOT STAYS EXACTLY WHERE IT IS
         # --------------------------------------------------
         left_hud = VGroup(paths_text, formula_panel)
 
-        self.play(
-            FadeOut(tx),
-            FadeOut(rx),
-            Unwrite(tx_label),
-            Unwrite(rx_label),
-            FadeOut(Scatterer_points),
-            FadeOut(tx_to_sctr),
-            FadeOut(sctr_to_rx),
-            FadeOut(obstacles),
-            FadeOut(environment_label),
-            FadeOut(phasor_arrow),
-            FadeOut(current_ring),
-            run_time=1.5)
+        with self.narrate("mc_bursts") as tracker:
+            self.play(
+                FadeOut(tx),
+                FadeOut(rx),
+                Unwrite(tx_label),
+                Unwrite(rx_label),
+                FadeOut(Scatterer_points),
+                FadeOut(tx_to_sctr),
+                FadeOut(sctr_to_rx),
+                FadeOut(obstacles),
+                FadeOut(environment_label),
+                FadeOut(phasor_arrow),
+                FadeOut(current_ring),
+                run_time=1.5)
 
-        legend = Text(
-            "Each dot = one realization of h\nColour = realization index",
-            font_size=20, color=GREY_A, line_spacing=0.8,
-        )
-        fit_within(legend, LEFT_COL_WIDTH, 1.0)
-        legend.next_to(formula_panel, DOWN, aligned_edge=LEFT, buff=0.5)
-        self.play(FadeIn(legend, shift=UP * 0.2), run_time=0.6)
+            legend = Text(
+                "Each dot = one realization of h\nColour = realization index",
+                font_size=20, color=GREY_A, line_spacing=0.8,
+            )
+            fit_within(legend, LEFT_COL_WIDTH, 1.0)
+            legend.next_to(formula_panel, DOWN, aligned_edge=LEFT, buff=0.5)
+            self.play(FadeIn(legend, shift=UP * 0.2), run_time=0.6)
 
-        # --------------------------------------------------
-        # REMAINING REALIZATIONS (sub-sampled)
-        # --------------------------------------------------
-        phase2 = []  # (realization index, dot)
-        for n in range(MC_PHASE1_END + 1, MC_MAX_REALIZATIONS + 1, MC_PHASE2_STEP):
-            ch = RayleighChannel(TX_POS, RX_POS, N_PATHS, FC, seed=RANDOM_SEED + n)
-            ch.simulate()
-            dot = Dot(h_to_point(ch.h), radius=0.035, color=vibrant_color(n)).set_z_index(10)
-            phase2.append((n, dot))
-            h_coords.append(h_norm_coords(ch.h))
+            # --------------------------------------------------
+            # REMAINING REALIZATIONS (sub-sampled)
+            # --------------------------------------------------
+            phase2 = []  # (realization index, dot)
+            for n in range(MC_PHASE1_END + 1, MC_MAX_REALIZATIONS + 1, MC_PHASE2_STEP):
+                ch = RayleighChannel(TX_POS, RX_POS, N_PATHS, FC, seed=RANDOM_SEED + n)
+                ch.simulate()
+                dot = Dot(h_to_point(ch.h), radius=0.035, color=vibrant_color(n)).set_z_index(10)
+                phase2.append((n, dot))
+                h_coords.append(h_norm_coords(ch.h))
 
-        # --------------------------------------------------
-        # EXPONENTIAL GROWTH: realizations DOUBLE in every burst
-        #    140 -> 280 -> 560 -> 1120 -> 2240 -> 4480 -> 10000
-        # --------------------------------------------------
-        edges = [MC_PHASE1_END]
-        while edges[-1] < MC_MAX_REALIZATIONS:
-            nxt = edges[-1] * 2
-            if nxt * 2 > MC_MAX_REALIZATIONS:
-                nxt = MC_MAX_REALIZATIONS
-            edges.append(nxt)
+            # --------------------------------------------------
+            # EXPONENTIAL GROWTH: realizations DOUBLE in every burst
+            #    140 -> 280 -> 560 -> 1120 -> 2240 -> 4480 -> 10000
+            # --------------------------------------------------
+            edges = [MC_PHASE1_END]
+            while edges[-1] < MC_MAX_REALIZATIONS:
+                nxt = edges[-1] * 2
+                if nxt * 2 > MC_MAX_REALIZATIONS:
+                    nxt = MC_MAX_REALIZATIONS
+                edges.append(nxt)
 
-        for lo, hi in zip(edges[:-1], edges[1:]):
-            batch = [d for n, d in phase2 if lo < n <= hi]
-            factor = hi / lo
-            factor_str = f"{factor:g}" if float(factor).is_integer() else f"{factor:.1f}"
-            factor_tag = MathTex(rf"\times {factor_str}", font_size=30, color=YELLOW)
-            factor_tag.next_to(log_axis, RIGHT, buff=0.3).shift(UP * 0.45)
+            burst_time = max(0.8, 0.9 * remaining_time(tracker) / max(len(edges) - 1, 1))
 
-            burst = [
-                mc_log.animate(rate_func=linear).set_value(np.log10(hi)),
-                FadeIn(factor_tag, shift=UP * 0.25, rate_func=there_and_back),
-            ]
-            if batch:
-                burst.append(LaggedStart(
-                    *[FadeIn(d, scale=1.8) for d in batch],
-                    lag_ratio=min(0.05, 3.0 / len(batch)),
-                ))
-            self.play(*burst, run_time=0.8)
-            self.remove(factor_tag)
-            h_dots.add(*batch)  # keeps the same order as h_coords
+            for lo, hi in zip(edges[:-1], edges[1:]):
+                batch = [d for n, d in phase2 if lo < n <= hi]
+                factor = hi / lo
+                factor_str = f"{factor:g}" if float(factor).is_integer() else f"{factor:.1f}"
+                factor_tag = MathTex(rf"\times {factor_str}", font_size=30, color=YELLOW)
+                factor_tag.next_to(log_axis, RIGHT, buff=0.3).shift(UP * 0.45)
 
-        self.wait(1)
+                burst = [
+                    mc_log.animate(rate_func=linear).set_value(np.log10(hi)),
+                    FadeIn(factor_tag, shift=UP * 0.25, rate_func=there_and_back),
+                ]
+                if batch:
+                    burst.append(LaggedStart(
+                        *[FadeIn(d, scale=1.8) for d in batch],
+                        lag_ratio=min(0.05, 3.0 / len(batch)),
+                    ))
+                self.play(*burst, run_time=burst_time)
+                self.remove(factor_tag)
+                h_dots.add(*batch)  # keeps the same order as h_coords
+
+            self.wait(1)
 
         # --------------------------------------------------
         # 3D: CAMERA TILTS, PLOT GLIDES SO THE BELL STAYS ON THE RIGHT
@@ -1090,102 +1119,103 @@ class Main_Video(ThreeDScene):
         bell_world = world_point_for_screen(BELL_SCREEN_POS, CAM_PHI, CAM_THETA, CAM_ZOOM)
         iq_world = VGroup(iq_group, h_dots)
 
-        self.move_camera(
-            phi=CAM_PHI,
-            theta=CAM_THETA,
-            zoom=CAM_ZOOM,
-            added_anims=[iq_world.animate.shift(bell_world - iq_axes.c2p(0, 0))],
-            run_time=2.5,
-        )
+        with self.narrate("bell"):
+            self.move_camera(
+                phi=CAM_PHI,
+                theta=CAM_THETA,
+                zoom=CAM_ZOOM,
+                added_anims=[iq_world.animate.shift(bell_world - iq_axes.c2p(0, 0))],
+                run_time=2.5,
+            )
 
-        # --------------------------------------------------
-        # 3D AXES & GAUSSIAN PDF SURFACE (same scale as the phasor plot)
-        # --------------------------------------------------
-        iq_unit = np.linalg.norm(iq_axes.c2p(1, 0) - iq_axes.c2p(0, 0))
+            # --------------------------------------------------
+            # 3D AXES & GAUSSIAN PDF SURFACE (same scale as the phasor plot)
+            # --------------------------------------------------
+            iq_unit = np.linalg.norm(iq_axes.c2p(1, 0) - iq_axes.c2p(0, 0))
 
-        # Empirical E[|h|^2] of the plotted (normalised) samples = sigma^2
-        coords = np.array(h_coords)
-        sigma2 = float(np.mean(coords[:, 0] ** 2 + coords[:, 1] ** 2))
+            # Empirical E[|h|^2] of the plotted (normalised) samples = sigma^2
+            coords = np.array(h_coords)
+            sigma2 = float(np.mean(coords[:, 0] ** 2 + coords[:, 1] ** 2))
 
-        def gaussian_pdf(u, v):
-            # h_R, h_I ~ N(0, sigma^2/2) -> p = 1/(pi sigma^2) exp(-(u^2+v^2)/sigma^2)
-            return np.exp(-(u ** 2 + v ** 2) / sigma2) / (np.pi * sigma2)
+            def gaussian_pdf(u, v):
+                # h_R, h_I ~ N(0, sigma^2/2) -> p = 1/(pi sigma^2) exp(-(u^2+v^2)/sigma^2)
+                return np.exp(-(u ** 2 + v ** 2) / sigma2) / (np.pi * sigma2)
 
-        pdf_peak = 1.0 / (np.pi * sigma2)
-        z_max = 1.25 * pdf_peak
+            pdf_peak = 1.0 / (np.pi * sigma2)
+            z_max = 1.25 * pdf_peak
 
-        axes_3d = ThreeDAxes(
-            x_range=[-3, 3, 1],
-            y_range=[-3, 3, 1],
-            z_range=[0, z_max, z_max / 4],
-            x_length=6 * iq_unit,
-            y_length=6 * iq_unit,
-            z_length=3.2,
-        )
-        axes_3d.shift(iq_axes.c2p(0, 0) - axes_3d.c2p(0, 0, 0))
+            axes_3d = ThreeDAxes(
+                x_range=[-3, 3, 1],
+                y_range=[-3, 3, 1],
+                z_range=[0, z_max, z_max / 4],
+                x_length=6 * iq_unit,
+                y_length=6 * iq_unit,
+                z_length=3.2,
+            )
+            axes_3d.shift(iq_axes.c2p(0, 0) - axes_3d.c2p(0, 0, 0))
 
-        gaussian_surface = Surface(
-            lambda u, v: axes_3d.c2p(u, v, gaussian_pdf(u, v)),
-            u_range=[-3, 3],
-            v_range=[-3, 3],
-            resolution=(40, 40),
-        )
-        # Height-based colour map: deep purple tails -> red peak
-        gaussian_surface.set_fill_by_value(
-            axes=axes_3d,
-            colorscale=[
-                (PURPLE_E, 0.0),
-                (BLUE, 0.15 * pdf_peak),
-                (TEAL, 0.35 * pdf_peak),
-                (GREEN, 0.55 * pdf_peak),
-                (YELLOW, 0.75 * pdf_peak),
-                (ORANGE, 0.9 * pdf_peak),
-                (RED, pdf_peak),
-            ],
-            axis=2,
-        )
-        gaussian_surface.set_fill(opacity=0.6)
-        gaussian_surface.set_stroke(WHITE, width=0.25, opacity=0.25)
+            gaussian_surface = Surface(
+                lambda u, v: axes_3d.c2p(u, v, gaussian_pdf(u, v)),
+                u_range=[-3, 3],
+                v_range=[-3, 3],
+                resolution=(40, 40),
+            )
+            # Height-based colour map: deep purple tails -> red peak
+            gaussian_surface.set_fill_by_value(
+                axes=axes_3d,
+                colorscale=[
+                    (PURPLE_E, 0.0),
+                    (BLUE, 0.15 * pdf_peak),
+                    (TEAL, 0.35 * pdf_peak),
+                    (GREEN, 0.55 * pdf_peak),
+                    (YELLOW, 0.75 * pdf_peak),
+                    (ORANGE, 0.9 * pdf_peak),
+                    (RED, pdf_peak),
+                ],
+                axis=2,
+            )
+            gaussian_surface.set_fill(opacity=0.6)
+            gaussian_surface.set_stroke(WHITE, width=0.25, opacity=0.25)
 
-        # --------------------------------------------------
-        # 3D AXIS LABELS: follow the spinning axes, always face the camera
-        # --------------------------------------------------
-        z_label = MathTex(r"p(", r"h_R", r",\,", r"h_I", r")", font_size=30)
-        z_label[1].set_color(H_R_COLOR)
-        z_label[3].set_color(H_I_COLOR)
-        axis_labels_3d = VGroup(
-            MathTex(r"h_R", font_size=34, color=H_R_COLOR),
-            MathTex(r"h_I", font_size=34, color=H_I_COLOR),
-            z_label,
-        )
-        bell_origin = axes_3d.c2p(0, 0, 0)  # the spin keeps this point fixed
+            # --------------------------------------------------
+            # 3D AXIS LABELS: follow the spinning axes, always face the camera
+            # --------------------------------------------------
+            z_label = MathTex(r"p(", r"h_R", r",\,", r"h_I", r")", font_size=30)
+            z_label[1].set_color(H_R_COLOR)
+            z_label[3].set_color(H_I_COLOR)
+            axis_labels_3d = VGroup(
+                MathTex(r"h_R", font_size=34, color=H_R_COLOR),
+                MathTex(r"h_I", font_size=34, color=H_I_COLOR),
+                z_label,
+            )
+            bell_origin = axes_3d.c2p(0, 0, 0)  # the spin keeps this point fixed
 
-        def place_axis_labels(group):
-            axes_list = (axes_3d.x_axis, axes_3d.y_axis, axes_3d.z_axis)
-            for label, axis in zip(group, axes_list):
-                end = axis.get_end()
-                label.move_to(end + 0.45 * normalize(end - bell_origin))
+            def place_axis_labels(group):
+                axes_list = (axes_3d.x_axis, axes_3d.y_axis, axes_3d.z_axis)
+                for label, axis in zip(group, axes_list):
+                    end = axis.get_end()
+                    label.move_to(end + 0.45 * normalize(end - bell_origin))
 
-        place_axis_labels(axis_labels_3d)
-        # Register each label separately so each keeps its own centre
-        self.add_fixed_orientation_mobjects(*axis_labels_3d)
-        self.remove(*axis_labels_3d)
-        axis_labels_3d.add_updater(place_axis_labels)
+            place_axis_labels(axis_labels_3d)
+            # Register each label separately so each keeps its own centre
+            self.add_fixed_orientation_mobjects(*axis_labels_3d)
+            self.remove(*axis_labels_3d)
+            axis_labels_3d.add_updater(place_axis_labels)
 
-        self.play(
-            FadeOut(iq_group),  # removes 2D axes, leaves the dots
-            Create(axes_3d),
-            Create(gaussian_surface),
-            FadeIn(axis_labels_3d),
-            run_time=2.5
-        )
+            self.play(
+                FadeOut(iq_group),  # removes 2D axes, leaves the dots
+                Create(axes_3d),
+                Create(gaussian_surface),
+                FadeIn(axis_labels_3d),
+                run_time=2.5
+            )
 
-        # Lift every phasor point onto the bell so the samples sit on the PDF
-        h_dots.generate_target()
-        for dot_t, (x, y) in zip(h_dots.target, h_coords):
-            dot_t.scale(0.85)
-            dot_t.move_to(axes_3d.c2p(x, y, gaussian_pdf(x, y) + 0.004))
-        self.play(MoveToTarget(h_dots), run_time=2.5)
+            # Lift every phasor point onto the bell so the samples sit on the PDF
+            h_dots.generate_target()
+            for dot_t, (x, y) in zip(h_dots.target, h_coords):
+                dot_t.scale(0.85)
+                dot_t.move_to(axes_3d.c2p(x, y, gaussian_pdf(x, y) + 0.004))
+            self.play(MoveToTarget(h_dots), run_time=2.5)
 
         # --------------------------------------------------
         # SPIN THE BELL ABOUT ITS OWN Z AXIS (camera / view stays fixed)
@@ -1249,15 +1279,19 @@ class Main_Video(ThreeDScene):
         self.add_fixed_in_frame_mobjects(summary_title, *steps)
         self.remove(summary_title, *steps)
 
-        self.play(
-            FadeOut(left_hud),
-            FadeOut(mc_heading),
-            Write(summary_title),
-            run_time=1.2
-        )
-        for step in steps:
-            self.play(Write(step), run_time=1.5)
+        with self.narrate("derive_intro"):
+            self.play(
+                FadeOut(left_hud),
+                FadeOut(mc_heading),
+                Write(summary_title),
+                run_time=1.2
+            )
+        for k, step in enumerate(steps, start=1):
+            with self.narrate(f"step_{k}"):
+                self.play(Write(step), run_time=1.5)
 
-        self.wait(5)
+        with self.narrate("outro"):
+            self.wait(2)
+        self.wait(2)
         bell_group.remove_updater(spin_bell)
         axis_labels_3d.remove_updater(place_axis_labels)
