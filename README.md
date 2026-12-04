@@ -57,4 +57,4 @@ Near the top of main_project.py you can change the number of reflected paths, th
 
 ## Author
 
-Mactavish-star, B.Tech Engineering Physics, IIT Tirupati
+Badrinarayanan S, B.Tech Engineering Physics, IIT Tirupati
